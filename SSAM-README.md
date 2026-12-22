@@ -67,13 +67,15 @@ $$\text{FinalScore} = \frac{\sum(S_i \cdot W_i)}{\sum W_i} \cdot \mu \cdot P_{sc
 
 ### SSAM V2.0 — 三层语义
 
-$$\text{FinalScore} = \text{Layer}_1 \cdot \text{Layer}_2 \cdot \text{Layer}_3 \cdot 100$$
+$$\text{FinalScore} = 100 \times \frac{50 \cdot L_{intrinsic} + 30 \cdot L_{exposure} + 20 \cdot L_{threat}}{100}$$
 
 | 层 | 语义 | 计算 |
 |----|------|------|
-| **Layer 1: Intrinsic** | 内生安全姿态 | `weighted_sum(domainScores)` × `∏ activeEdgeFactors` |
-| **Layer 2: Exposure** | 环境暴露上下文 | 网络可达性 × 资产关键性 × CVE 影响 |
-| **Layer 3: Threat** | 外部威胁压力 | APT 活跃度 × KEV 利用 × 情报系数 |
+| **Layer 1: Intrinsic** | 内生安全姿态 | `weighted_sum(domainScores)` × `∏ activeEdgeFactors`，再除以 100 |
+| **Layer 2: Exposure** | 环境暴露上下文 | `max(exposure, 0.60)`（网络可达性 × 资产关键性 × CVE 影响） |
+| **Layer 3: Threat** | 外部威胁压力 | `max(threat, 0.60)`（APT 活跃度 × KEV 利用 × 情报系数） |
+
+V2.0 的层权重固定为 50/30/20，硬编码在 `formulas_v2.go`；最终分为三层系数的加权平均，四舍五入到两位小数。
 
 每层独立可追溯（Contributors），消除 V1.2 的 double penalization 问题。
 
@@ -223,7 +225,7 @@ SSAM 不与检查实现耦合。任何能产生 `[]CheckInput` 的系统都可�
     "weights": [...]
   },
   "output": {
-    "final_score": 51.03,
+    "final_score": 79.5,
     "acceptable": false,
     "domain_scores": [...],
     "risk_layers": {
@@ -241,7 +243,9 @@ SSAM 不与检查实现耦合。任何能产生 `[]CheckInput` 的系统都可�
 
 ```go
 ast := ssam.SSAMV20AST()
-// multiply(multiply(multiply(weighted_sum, product_chain), exposure), threat)
+// add(add(multiply(multiply(weighted_sum, product_chain), const(0.50)),
+//         multiply(max(ref("exposure"), const(0.60)), const(30))),
+//     multiply(max(ref("threat"), const(0.60)), const(20)))  // 50/30/20 加权 AST
 
 score, _ := ssam.EvalAST(ast, ctx)          // 直接求值
 compiled := ssam.ASTToFormula(ast)           // 编译为 Go 函数

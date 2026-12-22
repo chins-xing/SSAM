@@ -90,19 +90,21 @@ $$\text{FinalScore} = \frac{\sum_{i=1}^{n}(S_i \cdot W_i)}{\sum_{i=1}^{n}W_i} \c
 
 ### 2.2 V2.0 三层语义模型
 
-$$\text{FinalScore} = L_{intrinsic} \cdot L_{exposure} \cdot L_{threat} \cdot 100$$
+$$\text{FinalScore} = 100 \times \frac{50 \cdot L_{intrinsic} + 30 \cdot L_{exposure} + 20 \cdot L_{threat}}{100}$$
+
+层权重固定为 50/30/20（硬编码在 `formulas_v2.go`），最终分是三个层系数的加权平均，结果四舍五入到两位小数。
 
 其中每层独立定义：
 
 **Layer 1: Intrinsic（内生安全）**
 
-$$L_{intrinsic} = \frac{\sum_{i=1}^{n}(S_i \cdot W_i)}{\sum_{i=1}^{n}W_i} \cdot \prod_{j=1}^{m} M_j \mid_{M_j \in (0,1)}$$
+$$L_{intrinsic} = \frac{1}{100}\left(\frac{\sum_{i=1}^{n}(S_i \cdot W_i)}{\sum_{i=1}^{n}W_i} \cdot \prod_{j=1}^{m} M_j\right) \mid_{M_j \in (0,1)}$$
 
 描述系统自身的安全姿态：配置合规性 × 基线偏差 × 防御机制失效。该层回答："这台机器自身有多安全？"
 
 **Layer 2: Exposure（环境暴露）**
 
-$$L_{exposure} = f(\text{网络可达性}, \text{资产关键性}, \text{CVE影响})$$
+$$L_{exposure} = \max(P_{score},\ 0.60)$$
 
 描述系统在环境中的暴露程度。默认值 $$1.0$$（无额外暴露），取值范围 $$[0.60, 1.00]$$。
 
@@ -110,7 +112,7 @@ $$L_{exposure} = f(\text{网络可达性}, \text{资产关键性}, \text{CVE影�
 
 **Layer 3: Threat（威胁压力）**
 
-$$L_{threat} = f(\text{APT活跃度}, \text{KEV利用}, \text{威胁情报})$$
+$$L_{threat} = \max(\mu,\ 0.60)$$
 
 描述系统面临的外部攻击压力。默认值 $$1.0$$（无特别威胁），取值范围 $$[0.60, 1.00]$$。
 
@@ -335,7 +337,7 @@ SSAM IR 是 SSAM 的**平台无关接口**。它不是 Go 结构体的简单 JSO
     ]
   },
   "output": {
-    "final_score": 51.03,
+    "final_score": 79.5,
     "acceptable": false,
     "threshold": 80,
     "domain_scores": [
@@ -416,14 +418,20 @@ type FormulaAST struct {
 ### 6.3 ssam_v2.0 AST
 
 ```
-multiply
-├── multiply
+add
+├── add
 │   ├── multiply
-│   │   ├── weighted_sum          ← Σ(S_i·W_i)/ΣW_i
-│   │   └── product_chain         ← ∏edgeFactors
-│   └── max(ref:exposure, 0.60)   ← Layer 2
-└── max(ref:threat, 0.60)         ← Layer 3
+│   │   ├── multiply(weighted_sum, product_chain)
+│   │   └── const(0.50)                      ← Layer 1 权重 50/100
+│   └── multiply
+│       ├── max(ref("exposure"), const(0.60)) ← Layer 2
+│       └── const(30)                         ← Layer 2 权重 30
+└── multiply
+    ├── max(ref("threat"), const(0.60))       ← Layer 3
+    └── const(20)                             ← Layer 3 权重 20
 ```
+
+该结构即 `formulas_ast.go:29-98` 中的内置 `SSAMV20AST()`：以 `add`/`multiply` 表达 50/30/20 加权平均，`weighted_sum` 与 `product_chain` 共同构成 Intrinsic 层。
 
 这个 AST 可以：
 - 序列化为 JSON → 存储到数据库 → 审计
@@ -469,7 +477,8 @@ weights = append(weights,
 )
 ```
 
-扩展域独立于核心域之外，权重通过配置文件注入，不参与核心域归一化。
+扩展域与核心域进入同一加权平均：`kernel_security` 等扩展域的权重会计入
+`totalWeight` 分母，其域分进入加权分子，并影响最终 `FinalScore`。独立展示不等于不参与评分。
 
 ### 7.3 域评分的语义
 
